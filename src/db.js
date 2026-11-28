@@ -1,30 +1,12 @@
-import { createClient } from '@supabase/supabase-js';
-const url = import.meta.env.VITE_SUPABASE_URL;
-const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
-export const configError = !url || !key || url.includes('YOUR-PROJECT') || key.includes('YOUR_');
-export const supabase = configError ? null : createClient(url, key, { auth: { persistSession:true, autoRefreshToken:true, detectSessionInUrl:true } });
-const DRAFTS_KEY = 'khaneh-phase-zero-drafts-v1';
-export function readDrafts() { try { return JSON.parse(localStorage.getItem(DRAFTS_KEY) || '[]'); } catch { return []; } }
-function writeDrafts(items) { localStorage.setItem(DRAFTS_KEY, JSON.stringify(items)); }
-export async function submitExpense(draft) {
-  const { error } = await supabase.from('expenses').upsert({
-    client_id:draft.id, ledger_id:draft.ledger_id, amount_rials:draft.amount_rials,
-    description:draft.description, payer_name:draft.payer_name, financial_date:draft.financial_date, recorded_by:draft.recorded_by
-  }, { onConflict:'client_id', ignoreDuplicates:true });
-  if (error) throw error;
-  writeDrafts(readDrafts().filter(item => item.id !== draft.id));
-}
-export async function fetchExpenses(ledgerId) {
-  const {data,error}=await supabase.from('expenses').select('id,amount_rials,description,payer_name,financial_date,created_at,client_id').eq('ledger_id',ledgerId).order('created_at',{ascending:false});
-  if(error) throw error; return data || [];
-}
-export async function saveAndSend(draft) {
-  const drafts=readDrafts();
-  if(!drafts.some(item=>item.id===draft.id)) writeDrafts([...drafts,draft]);
-  await submitExpense(draft);
-}
-export async function retryDraft(draft) { await submitExpense(draft); }
-export async function getMembership(userId) {
-  const {data,error}=await supabase.from('ledger_members').select('ledger_id,role,ledgers(id,name)').eq('user_id',userId).limit(1).maybeSingle();
-  if(error) throw error; return data;
-}
+import {createClient} from '@supabase/supabase-js';
+const url=(import.meta.env.VITE_SUPABASE_URL||'').trim(), key=(import.meta.env.VITE_SUPABASE_ANON_KEY||'').trim();
+export const configError=!url||!key?'تنظیمات عمومی Supabase در فایل .env کامل نیست.':'';
+export const supabase=configError?null:createClient(url,key);
+async function result(query){const {data,error}=await query;if(error)throw error;return data;}
+export const memberships=id=>result(supabase.from('ledger_members').select('ledger_id,role,ledgers(name)').eq('user_id',id).order('created_at'));
+export const accounts=id=>result(supabase.from('house_accounts').select('id,name').eq('ledger_id',id).order('name'));
+export const addAccount=(ledger_id,name)=>result(supabase.from('house_accounts').insert({ledger_id,name}));
+export const revise=args=>result(supabase.rpc('kh_revise',args));
+export async function history(book,id){const rows=[];for(let i=0;;){const page=await result(supabase.from('expense_changes').select('action,actor,actor_email,changed_at,reason,prior,revised,revision').eq('ledger_id',book).eq('expense_id',id).order('revision').range(i,i+99));if(!page.length)return rows;rows.push(...page);i+=page.length;}}
+export async function expenses(id){const rows=[];for(let i=0;;){const page=await result(supabase.from('expenses').select('id,revision,voided_at,source_account_id,amount_rials::text,payer_name,financial_date,created_at,description,recorded_by,recorder_email').eq('ledger_id',id).order('financial_date',{ascending:false}).order('created_at',{ascending:false}).order('id').range(i,i+199));if(!page.length)return rows;rows.push(...page);i+=page.length;}}
+export async function send(d){const {error}=await supabase.from('expenses').insert(d);if(!error)return;if(error.code==='23505'){const found=await result(supabase.from('expenses').select('client_id').eq('ledger_id',d.ledger_id).eq('client_id',d.client_id).maybeSingle());if(found)return;}throw error;}
